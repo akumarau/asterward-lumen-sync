@@ -15,7 +15,8 @@ Moves Anupam's iCloud Photos library into his master Lightroom Classic catalogue
 |---|---|
 | Repo | `~/Desktop/asterward-lumen-sync`, branch `asterward-lumen-sync` |
 | Live config | `config/migration.env` (gitignored, already filled in) |
-| iCloud mirror | `/Volumes/TOSHIBA_AK/iCloud_Import/originals` (exFAT HDD) |
+| iCloud mirror | `/Volumes/TOSHIBA_AK/iCloud_Import/originals` (exFAT HDD). Retired as a source since Dec 2026, kept until verified. |
+| Photos mode area | `/Volumes/TOSHIBA_AK/LumenSync`: `staging/`, `skipped/`, `manifests/` (`ledger.csv`), `logs/` |
 | Master catalogue | `~/Pictures/Lightroom/Anupam_Photo_Library/Anupam_Photo_Library.lrcat` |
 | Destination library | `/Volumes/TOSHIBA_AK/Photo Library/YYYY/YYYY-MM/YYYY-MM-DD` |
 
@@ -31,9 +32,26 @@ Moves Anupam's iCloud Photos library into his master Lightroom Classic catalogue
 | 6 | `bin/lumen-sync match` | Tiers every file against snapshots of the master and of `EXTRA_LRCATS` (`Glam_Art`, `Studio`). Report: `iCloud_Import/manifests/06-match-report/index.html` |
 | 7 | `bin/lumen-sync copy-new` | Copies tiers 4 and 5 (`COPY_TIERS=4,5`) to the destination library. Refuses until a full extract pass finished. |
 | 8 | Lightroom import | Anupam does this by hand. Never script the Lightroom UI. |
+| 10 | `bin/lumen-sync photos-pull` | Photos mode. Exports originals of new items from the Photos app into `LumenSync/staging`. Never reads Hidden. |
+| 11 | `bin/lumen-sync deletions` | Photos mode. Moves library files of items deleted in iCloud to `Photo Library/_Deleted_in_iCloud/<date>/`. Run with `DELETIONS_APPLY=0` first. |
 | 9 | Reconcile | Read a **copy** of the catalogue with sqlite3 and compare with `manifests/07-copy-new.csv` |
 
-Run `tests/run-tests.sh` (or `TEST_BASH=/bin/bash tests/run-tests.sh`) after any code change. 79 tests, all must pass. Shellcheck is optional.
+Run `tests/run-tests.sh` (or `TEST_BASH=/bin/bash tests/run-tests.sh`) after any code change. 104 tests, all must pass. Shellcheck is optional.
+
+## Status (10 Dec 2026): Photos mode in use, first catch-up done
+
+- Source is now the Photos app (`LUMEN_SOURCE=photos` in the live config), read with osxphotos 0.78.2 through `uv`. The icloudpd path stays as `delta-icloudpd`.
+- 8 Dec: ledger built from the migration: 32,556 linked, 755 in a catalogue, 129 unlinked, 1,756 new (55.9 GB) exported to `staging/`.
+- 10 Dec: Anupam deleted many reel and Japan trip clips from Photos after staging. Their 1,255 staged files (31.6 GB) were parked in `LumenSync/skipped/deleted-in-icloud-2026-12-10` (list in `PARKED-FILES.txt`), not copied, not deleted.
+- 10 Dec: `match`, then `copy-new` moved 516 files (tiers 4 and 5, SHA-256 checked, 0 failed) into 20 day folders, `2026-11-11` to `2026-12-06`. 2 tier 3 files parked in `skipped/`. Manifest: `manifests/07-copy-new-20261208T075137Z.csv`.
+- The ledger still marks the 1,255 parked files `staged` until the deletions run marks them.
+- Anupam is away 10 to 24 Dec 2026. Nothing runs unattended in that window.
+
+Next, in order:
+1. Anupam: Lightroom import of the 516 files (Add mode, source `Photo Library/2026`, Include Subfolders). Back up the catalogue first.
+2. `DELETIONS_APPLY=0 bin/lumen-sync deletions`, show him the report, apply only on his yes.
+3. `bin/lumen-sync install-schedule` (1st of each month, 19:15). The live config does not set `DELETIONS_APPLY`, so the scheduled run would apply deletions (default 1). Agree with him first whether the schedule reports only.
+4. Full SHA-1 check of `iCloud_Import` against `Photo Library`. Removing it (~778 GB) needs his separate yes.
 
 ## Status (12 Nov 2026, evening): Step 2 migration complete
 
@@ -48,7 +66,6 @@ Run `tests/run-tests.sh` (or `TEST_BASH=/bin/bash tests/run-tests.sh`) after any
   - Tier 4, 7 files: none are in `Glam_Art` or `Studio`. Each is an export of a burst frame whose neighbours (same second, 33 to 67 ms apart) are in the master. The tier 4 label is correct.
   - Tier 5 Sony, 79 JPGs: 77 have no raw in any catalogue. 2 are exports of raws kept only in other catalogues: `2026-09/20260906-_DSC9194.JPG` (`_DSC9194.ARW` in `Glam_Art`) and `2026-09/20260916-_DSC0219.JPG` (`Studio Session - 16-9-2026-019.ARW` in `Studio`). Anupam removed `_DSC9194` from the master on 13 Nov (Remove, file still on disk, master now 59,174) and kept `_DSC0219`.
   - Odd dates: `2000-02-16` holds two Nikon D5200 HEICs with the camera year unset. The day and an IST clock fit 16 Feb 2022 about 11:45 AEDT. `2011` and `2012` are Picasa collages with plausible dates. `2013-03-14` holds two Photoshop 25.3 exports with no camera data and the same second, date unproven. Fixing a date is his job in Lightroom (Edit Capture Time).
-- Anupam is away 15 Nov to 1 Dec. Do not start `copy-new` or anything long unattended in that window unless he asks. Anything unfinished resumes when he returns.
 
 ## Environment
 
@@ -92,6 +109,7 @@ Run `tests/run-tests.sh` (or `TEST_BASH=/bin/bash tests/run-tests.sh`) after any
 4. Never set `EMBED_METADATA=1`.
 5. Never import from `iCloud_Import/` or its parent. It would pull in `quarantine/`.
 6. Push only to branch `asterward-lumen-sync`. Merging to `main` or renaming the repo needs Anupam's explicit yes.
+7. Never list, read, export, analyse or act on items in the Photos Hidden album. Hidden items are filtered out at the first read and always count as present, never as deleted.
 
 ## Known facts from real data
 
