@@ -56,6 +56,11 @@ def write_csv(path, fields, rows):
     os.replace(tmp, path)
 
 
+def staged_path(ledger_csv):
+    """photos-staged.csv sits beside the ledger in manifests/."""
+    return os.path.join(os.path.dirname(os.path.abspath(ledger_csv)), "photos-staged.csv")
+
+
 def load_snapshot(path):
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
@@ -90,8 +95,12 @@ def cmd_snapshot(ledger_csv, out_json, library=None):
         })
     ledger_ids = {r["uuid"] for r in read_csv(ledger_csv)}
     missing = sorted(ledger_ids - alive)
+    # Exported but not yet in the library: tracked too, so deletions can drop
+    # them from the staged list.
+    staged_ids = {r["uuid"] for r in read_csv(staged_path(ledger_csv))}
+    missing_staged = sorted(staged_ids - alive)
     snap = {"taken": now(), "items": items, "missing_ledger_uuids": missing,
-            "library_count": len(alive)}
+            "missing_staged_uuids": missing_staged, "library_count": len(alive)}
     with open(out_json, "w", encoding="utf-8") as fh:
         json.dump(snap, fh)
     print("Photos items: %d visible (Hidden, shared and Recently Deleted left out). "
@@ -303,6 +312,10 @@ def cmd_deletions(snapshot_json, ledger_csv, dest_library, report_csv, max_fract
         return 2
     stamp = datetime.now().strftime("%Y-%m-%d")
     base = os.path.join(dest_library, DELETED_DIR, stamp)
+    # A library file can be linked to more than one Photos item (duplicates in
+    # Photos, a JPEG and a DNG imported as separate items, or a loose
+    # name-in-month link). It moves only when every item using it is gone.
+    in_use = {r["destination"] for r in rows if r["uuid"] not in gone and r["destination"]}
     report = []
     moved = 0
     for r in hit:
@@ -310,8 +323,16 @@ def cmd_deletions(snapshot_json, ledger_csv, dest_library, report_csv, max_fract
         rel = os.path.relpath(src, dest_library) if src.startswith(dest_library) else os.path.basename(src)
         target = os.path.join(base, rel)
         action = "would_move"
-        if not os.path.isfile(src):
+        if src in in_use:
+            action = "kept_in_use"
+            if apply == "1":
+                r["status"] = "deleted_file_kept"
+                r["updated"] = now()
+        elif not os.path.isfile(src):
             action = "already_gone"
+            if apply == "1":
+                r["status"] = "deleted_in_icloud"
+                r["updated"] = now()
         elif apply == "1":
             os.makedirs(os.path.dirname(target), exist_ok=True)
             if os.path.exists(target):
@@ -328,12 +349,38 @@ def cmd_deletions(snapshot_json, ledger_csv, dest_library, report_csv, max_fract
             moved += 1
         report.append({"uuid": r["uuid"], "file": src, "action": action,
                        "moved_to": target if action == "moved" else ""})
+    # Staged files (exported, not yet in the library) of deleted items are
+    # parked in skipped/, never copied in, and dropped from the staged list.
+    gone_staged = set(snap.get("missing_staged_uuids", []))
+    staged_csv = staged_path(ledger_csv)
+    staging = os.path.join(os.path.dirname(os.path.dirname(staged_csv)), "staging")
+    park_dir = os.path.join(os.path.dirname(staging), "skipped", "deleted-in-icloud-" + stamp)
+    staged = read_csv(staged_csv)
+    keep_staged = []
+    for s in staged:
+        if s["uuid"] not in gone_staged:
+            keep_staged.append(s)
+            continue
+        src = os.path.join(staging, s["relpath"])
+        if os.path.isfile(src):
+            action = "parked" if apply == "1" else "would_park"
+            if apply == "1":
+                _park(src, os.path.join(park_dir, s["relpath"]))
+        else:
+            action = "dropped_staged" if apply == "1" else "would_drop_staged"
+        report.append({"uuid": s["uuid"], "file": src, "action": action,
+                       "moved_to": os.path.join(park_dir, s["relpath"]) if action == "parked" else ""})
     if apply == "1":
         write_csv(ledger_csv, LEDGER_FIELDS, rows)
+        if len(keep_staged) != len(staged):
+            write_csv(staged_csv, STAGED_FIELDS, keep_staged)
     write_csv(report_csv, ["uuid", "file", "action", "moved_to"], report)
     verb = "Moved" if apply == "1" else "Would move"
+    n = lambda *acts: sum(a["action"] in acts for a in report)
     print("Deleted in iCloud: %d items. %s %d files to %s" % (
-        len(hit_ids), verb, moved if apply == "1" else sum(a["action"] == "would_move" for a in report), base))
+        len(hit_ids), verb, moved if apply == "1" else n("would_move"), base))
+    print("Kept because another Photos item still uses the file: %d. Staged files of deleted items: %d"
+          % (n("kept_in_use"), len(staged) - len(keep_staged)))
     return 0
 
 

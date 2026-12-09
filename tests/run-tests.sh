@@ -431,9 +431,41 @@ class PhotosDB:
         return [P("a"), P("h", hidden=True)]
 PY
 printf 'uuid,role,status,source_relpath,destination,linked_by,updated\nh,primary,linked,x,y,z,t\ngone,primary,linked,x,y,z,t\n' > "$M/fake-ledger.csv"
+mkdir -p "$PW/fakeman"; cp "$M/fake-ledger.csv" "$PW/fakeman/ledger.csv"
+printf 'uuid,relpath,size_bytes,date,staged\nh,x,1,d,t\nsgone,y,1,d,t\n' > "$PW/fakeman/photos-staged.csv"
+PYTHONPATH="$PW/fakeosx" python3 "$PP" snapshot "$PW/fakeman/ledger.csv" "$PW/fakeman/snap.json" > /dev/null 2>&1
+check "snapshot lists staged items gone from Photos, never hidden ones" 'python3 -I -c "import json,sys; m=json.load(open(sys.argv[1]))[\"missing_staged_uuids\"]; sys.exit(0 if m==[\"sgone\"] else 1)" "$PW/fakeman/snap.json"'
 PYTHONPATH="$PW/fakeosx" python3 "$PP" snapshot "$M/fake-ledger.csv" "$M/fake-snap.json" > "$WORK/last.out" 2>&1; rc=$?
 check "snapshot leaves Hidden items out" '[[ $rc -eq 0 ]] && ! grep -q "\"uuid\": \"h\"" "$M/fake-snap.json" && grep -q "\"uuid\": \"a\"" "$M/fake-snap.json"'
 check "a hidden ledger item is never counted as deleted" 'python3 -I -c "import json,sys; m=json.load(open(sys.argv[1]))[\"missing_ledger_uuids\"]; sys.exit(0 if m==[\"gone\"] else 1)" "$M/fake-snap.json"'
+
+echo "== Photos source: shared library files, staged files of deleted items"
+Q="$WORK/photos2"; QL="$Q/Photo Library"; QM="$Q/manifests"; QS="$Q/staging"
+QD="$QL/2026/2026-11/2026-11-02"
+mkdir -p "$QD" "$QM" "$QS/2026/2026-12"
+mk "$QD/IMG_1.JPG" 10; mk "$QD/IMG_1.DNG" 30; mk "$QD/IMG_2.JPG" 11
+{
+  echo "uuid,role,status,source_relpath,destination,linked_by,updated"
+  echo "j,primary,linked,x,$QD/IMG_1.JPG,name_size,t"
+  echo "j,companion,linked,x,$QD/IMG_1.DNG,name_size,t"
+  echo "r,primary,linked,x,$QD/IMG_1.DNG,name_size,t"
+  echo "k,primary,linked,x,$QD/IMG_2.JPG,name_size,t"
+  for i in $(seq 1 20); do echo "z$i,primary,linked,x,$QD/none$i.JPG,name_size,t"; done
+} > "$QM/ledger.csv"
+mk "$QS/2026/2026-12/S1.MOV" 5
+printf 'uuid,relpath,size_bytes,date,staged\ns1,2026/2026-12/S1.MOV,5,d,t\ns2,2026/2026-12/S2.MOV,5,d,t\ns3,2026/2026-12/S3.MOV,5,d,t\n' > "$QM/photos-staged.csv"
+mk "$QS/2026/2026-12/S3.MOV" 5
+echo '{"items": [], "missing_ledger_uuids": ["j"], "missing_staged_uuids": ["s1", "s2"]}' > "$QM/snap.json"
+python3 -I "$PP" deletions "$QM/snap.json" "$QM/ledger.csv" "$QL" "$QM/del.csv" 0.5 0 > "$WORK/last.out" 2>&1; rc=$?
+check "report mode keeps the staged list and staged files" '[[ $rc -eq 0 && $(wc -l < "$QM/photos-staged.csv") -eq 4 && -f "$QS/2026/2026-12/S1.MOV" ]] && grep -q would_park "$QM/del.csv"'
+python3 -I "$PP" deletions "$QM/snap.json" "$QM/ledger.csv" "$QL" "$QM/del.csv" 0.5 1 > "$WORK/last.out" 2>&1; rc=$?
+QH="$QL/_Deleted_in_iCloud/$(date +%Y-%m-%d)/2026/2026-11/2026-11-02"
+check "a deleted item's own file moves" '[[ $rc -eq 0 && -f "$QH/IMG_1.JPG" && ! -e "$QD/IMG_1.JPG" ]]'
+check "a file another live Photos item still uses stays put" '[[ -f "$QD/IMG_1.DNG" && ! -e "$QH/IMG_1.DNG" ]] && grep -q kept_in_use "$QM/del.csv"'
+check "unrelated files stay put" '[[ -f "$QD/IMG_2.JPG" ]]'
+check "the kept row is marked so it is not reported again" 'grep -q "^j,companion,deleted_file_kept," "$QM/ledger.csv" && grep -q "^r,primary,linked," "$QM/ledger.csv"'
+check "a staged file of a deleted item is parked, not deleted" '[[ -f "$Q/skipped/deleted-in-icloud-$(date +%Y-%m-%d)/2026/2026-12/S1.MOV" && ! -e "$QS/2026/2026-12/S1.MOV" ]]'
+check "staged rows of deleted items are dropped, live ones kept" '[[ "$(cut -d, -f1 "$QM/photos-staged.csv" | tail -n +2)" == s3 && -f "$QS/2026/2026-12/S3.MOV" ]]'
 
 echo "== Photos source: copy-new moves staged files, ledger update"
 S="$PW/staging"; mkdir -p "$S/2026/2026-12"
