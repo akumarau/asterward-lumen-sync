@@ -5,6 +5,8 @@
 # Idempotent, safe to re-run.
 
 set -euo pipefail
+# icloudpd-only phase: always works on the icloudpd mirror, whatever LUMEN_SOURCE says.
+LUMEN_SOURCE_OVERRIDE=icloudpd
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 echo "[$(ts)] Phase 0: prerequisites"

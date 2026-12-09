@@ -9,6 +9,8 @@
 # with a test TARGET_ROOT before committing to the full library.
 
 set -euo pipefail
+# icloudpd-only phase: always works on the icloudpd mirror, whatever LUMEN_SOURCE says.
+LUMEN_SOURCE_OVERRIDE=icloudpd
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 : "${APPLE_ID:?ERROR: run 00-prereqs.sh first to create config/migration.env}"

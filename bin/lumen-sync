@@ -9,7 +9,7 @@ set -euo pipefail
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$BIN_DIR/.." && pwd)"
 SCRIPTS="$PROJECT_ROOT/scripts"
-VERSION="0.3.0"
+VERSION="0.4.0"
 LABEL="com.asterward.lumensync"
 
 usage() {
@@ -29,7 +29,10 @@ Commands
   validate          Phase 5. Integrity sample and report
   match             Phase 6. Tier iCloud files against the master catalogue
   copy-new          Phase 7. Copy new files into the master library tree
-  delta             Monthly delta sync (what launchd runs)
+  photos-pull       Export new items from the Photos app (LUMEN_SOURCE=photos)
+  deletions         Move library files of items deleted in iCloud to _Deleted_in_iCloud
+  delta             Monthly delta sync: photos-pull, deletions, match (what the schedule runs)
+  delta-icloudpd    The old delta sync through the iCloud web service
   status            Counts, disk use and the latest validation verdict
   install-schedule  Generate and load the monthly launchd job
   help              Show this help
@@ -52,7 +55,11 @@ case "$cmd" in
     match)    run 06-match.sh ;;
     copy-new) run 07-copy-new.sh ;;
     delta)    run 99-delta-sync.sh ;;
+    photos-pull) run 10-photos-pull.sh ;;
+    deletions) run 11-photos-deletions.sh ;;
+    delta-icloudpd) export LUMEN_SOURCE_OVERRIDE=icloudpd; run 99-delta-sync.sh ;;
     auth)
+        LUMEN_SOURCE_OVERRIDE=icloudpd
         # shellcheck source=../scripts/lib/common.sh
         source "$SCRIPTS/lib/common.sh"
         : "${APPLE_ID:?ERROR: run lumen-sync prereqs first}"
@@ -100,7 +107,7 @@ case "$cmd" in
         launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
         launchctl bootstrap "gui/$(id -u)" "$dest"
         launchctl print "gui/$(id -u)/$LABEL" | head -n 5
-        echo "Loaded $LABEL. It runs on the 1st of each month at 02:00."
+        echo "Loaded $LABEL. It runs on the 1st of each month at 19:15."
         ;;
     version|--version|-V) echo "Asterward Lumen Sync $VERSION" ;;
     help|--help|-h) usage ;;

@@ -60,7 +60,7 @@ done
 # 2. EXIF for every iCloud file, read once and cached. Later runs only read
 #    files that are new or changed, so the monthly run takes seconds.
 # ---------------------------------------------------------------------------
-corpus_find "$TARGET_ROOT/originals" ! -iname '*.xmp' > "$WORK/files.bin"
+corpus_find "$SOURCE_DIR" ! -iname '*.xmp' > "$WORK/files.bin"
 TOTAL=$(tr -cd '\0' < "$WORK/files.bin" | wc -c | tr -d ' ')
 CACHE="$MAN/06-exif-cache.json"
 TODO=$(python3 "$PY" exif-todo "$WORK/files.bin" "$CACHE" "$WORK/todo.txt")
@@ -77,7 +77,7 @@ python3 "$PY" exif-merge "$WORK/files.bin" "$CACHE" "$WORK/new.json" > /dev/null
 # ---------------------------------------------------------------------------
 # 3. Tier
 # ---------------------------------------------------------------------------
-python3 "$PY" match "$TARGET_ROOT/originals" "$WORK/catalog.lrcat" "$CACHE" "$MAN/06-match.csv" \
+python3 "$PY" match "$SOURCE_DIR" "$WORK/catalog.lrcat" "$CACHE" "$MAN/06-match.csv" \
     ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} | tee -a "$LOG_FILE"
 
 # ---------------------------------------------------------------------------
@@ -105,8 +105,8 @@ PYJ
     while IFS=$'\t' read -r rel match; do
         n=$((n + 1))
         a="thumbs/i$n.jpg"; b="thumbs/c$n.jpg"
-        exiftool -b -ThumbnailImage "$TARGET_ROOT/originals/$rel" > "$REPORT/$a" 2>/dev/null || true
-        [[ -s "$REPORT/$a" ]] || exiftool -b -PreviewImage "$TARGET_ROOT/originals/$rel" > "$REPORT/$a" 2>/dev/null || true
+        exiftool -b -ThumbnailImage "$SOURCE_DIR/$rel" > "$REPORT/$a" 2>/dev/null || true
+        [[ -s "$REPORT/$a" ]] || exiftool -b -PreviewImage "$SOURCE_DIR/$rel" > "$REPORT/$a" 2>/dev/null || true
         if [[ -n "$match" && -f "$match" ]]; then
             exiftool -b -ThumbnailImage "$match" > "$REPORT/$b" 2>/dev/null || true
         fi

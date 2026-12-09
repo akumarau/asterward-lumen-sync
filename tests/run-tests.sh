@@ -359,11 +359,116 @@ check "master matches are unchanged by an extra catalogue" '[[ "$(tier_of 2024-0
 check "extra catalogue is never modified" '[[ "$studio_sum" == "$(cksum < "$WORK/p6/Studio.lrcat")" ]]'
 
 # ---------------------------------------------------------------------------
+echo "== Photos source: ledger, plan, deletions, Hidden"
+PP="$ROOT/scripts/lib/photos_pull.py"
+PW="$WORK/photos"; O="$PW/originals"; L="$PW/Photo Library"; M="$PW/man"
+mkdir -p "$O/2026/2026-10" "$L/2026/2026-10/2026-10-05" "$M"
+mk() { printf '%*s' "$2" '' > "$1"; }
+mk "$O/2026/2026-10/A.JPG" 10;  mk "$O/2026/2026-10/B.JPG" 11; mk "$O/2026/2026-10/B.ARW" 30
+mk "$O/2026/2026-10/C-12.JPG" 12; mk "$O/2026/2026-10/D.HEIC" 13; mk "$O/2026/2026-10/D_HEVC.MOV" 14
+mk "$O/2026/2026-10/._A.JPG" 4
+echo "relpath,destination,status,sha256,size_bytes,timestamp" > "$M/07.csv"
+for f in A.JPG B.JPG B.ARW C-12.JPG D.HEIC D_HEVC.MOV; do
+    cp "$O/2026/2026-10/$f" "$L/2026/2026-10/2026-10-05/$f"
+    echo "2026/2026-10/$f,$L/2026/2026-10/2026-10-05/$f,copied,x,1,t" >> "$M/07.csv"
+done
+mk "$L/2026/2026-10/2026-10-05/B.xmp" 5
+python3 -I - "$M/snap.json" <<'PY'
+import json, sys
+it = lambda u, f, s, added="2026-10-05T10:00:00": {"uuid": u, "filename": f, "size": s,
+     "date": "2026-10-05T10:00:00", "added": added, "movie": False, "raw_pair": False}
+json.dump({"items": [it("a", "A.JPG", 10), it("b", "B.JPG", 11), it("c", "C.JPG", 12), it("d", "D.HEIC", 13),
+           it("e", "E.JPG", 9, "2026-12-01T10:00:00"), it("f", "F.JPG", 9)], "missing_ledger_uuids": []},
+          open(sys.argv[1], "w"))
+PY
+python3 -I "$PP" baseline "$M/snap.json" "$O" "$M/07.csv" "$M/ledger.csv" 2026-11-09T00:00:00 > "$WORK/last.out" 2>&1; rc=$?
+st() { awk -F, -v u="$1" -v r="$2" '$1==u && $4 ~ r {print $3}' "$M/ledger.csv"; }
+check "baseline exits 0" '[[ $rc -eq 0 ]]'
+check "baseline links by name and size" '[[ "$(st a A.JPG)" == linked ]]'
+check "baseline links the raw partner of a RAW+JPEG pair" '[[ "$(st b B.ARW)" == linked && "$(st b B.JPG)" == linked ]]'
+check "baseline links an icloudpd size-suffixed name" '[[ "$(st c C-12.JPG)" == linked ]]'
+check "baseline links the Live Photo video" '[[ "$(st d D_HEVC.MOV)" == linked ]]'
+check "baseline marks an old item it cannot link as unlinked" '[[ "$(awk -F, '\''$1=="f"{print $3}'\'' "$M/ledger.csv")" == unlinked ]]'
+check "baseline leaves items added after the cutoff for the pull" '! grep -q "^e," "$M/ledger.csv"'
+check "baseline ignores AppleDouble files" '! grep -q "\._A" "$M/ledger.csv"'
+
+python3 -I "$PP" plan "$M/snap.json" "$M/ledger.csv" "$M/staged.csv" "$M/todo.txt" > "$WORK/last.out" 2>&1
+check "plan exports only the new item" '[[ "$(cat "$M/todo.txt")" == e ]]'
+
+python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); s["missing_ledger_uuids"]=["b"]; json.dump(s,open(sys.argv[2],"w"))' "$M/snap.json" "$M/snap-b.json"
+DAY="$L/2026/2026-10/2026-10-05"
+python3 -I "$PP" deletions "$M/snap-b.json" "$M/ledger.csv" "$L" "$M/del.csv" 1 0 > "$WORK/last.out" 2>&1; rc=$?
+check "deletions report mode moves nothing" '[[ $rc -eq 0 && -f "$DAY/B.JPG" && -f "$DAY/B.ARW" ]] && [[ $(grep -c would_move "$M/del.csv") -eq 2 ]]'
+python3 -I "$PP" deletions "$M/snap-b.json" "$M/ledger.csv" "$L" "$M/del.csv" 1 1 > "$WORK/last.out" 2>&1; rc=$?
+HOLD="$L/_Deleted_in_iCloud/$(date +%Y-%m-%d)/2026/2026-10/2026-10-05"
+check "deleted item and its raw partner move to _Deleted_in_iCloud" '[[ $rc -eq 0 && ! -e "$DAY/B.JPG" && -f "$HOLD/B.JPG" && -f "$HOLD/B.ARW" ]]'
+check "the raw sidecar moves with it" '[[ -f "$HOLD/B.xmp" && ! -e "$DAY/B.xmp" ]]'
+check "other files stay put" '[[ -f "$DAY/A.JPG" && -f "$DAY/D.HEIC" ]]'
+check "ledger records the move" '[[ "$(st b B.ARW)" == deleted_in_icloud ]]'
+python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); s["missing_ledger_uuids"]=["a","c","d"]; json.dump(s,open(sys.argv[2],"w"))' "$M/snap.json" "$M/snap-many.json"
+python3 -I "$PP" deletions "$M/snap-many.json" "$M/ledger.csv" "$L" "$M/del2.csv" 0.05 1 > "$WORK/last.out" 2>&1; rc=$?
+check "safety limit stops a mass deletion and moves nothing" '[[ $rc -eq 2 && -f "$DAY/A.JPG" && -f "$DAY/D.HEIC" ]] && grep -q "safety limit" "$WORK/last.out"'
+
+mkdir -p "$L/_Deleted_in_iCloud/2020-01-01"
+python3 -I "$PP" due "$L" 90 > "$WORK/last.out" 2>&1
+check "holding folders older than 90 days are reported, not emptied" 'grep -q "2020-01-01" "$WORK/last.out" && [[ -d "$L/_Deleted_in_iCloud/2020-01-01" ]]'
+
+# Fake osxphotos module, to prove the snapshot drops Hidden items and never
+# counts a hidden ledger item as deleted.
+FAKE="$PW/fakeosx/osxphotos"; mkdir -p "$FAKE"
+cat > "$FAKE/__init__.py" <<'PY'
+from datetime import datetime
+class P:
+    def __init__(s, u, hidden=False, intrash=False):
+        s.uuid, s.hidden, s.intrash = u, hidden, intrash
+        s.shared = s.syndicated = s.shared_moment = False
+        s.original_filename, s.original_filesize = u + ".JPG", 5
+        s.date = s.date_added = datetime(2026, 12, 1)
+        s.ismovie = s.has_raw = False
+class PhotosDB:
+    def __init__(s, dbfile=None): pass
+    def photos(s, intrash=False):
+        return [P("a"), P("h", hidden=True)]
+PY
+printf 'uuid,role,status,source_relpath,destination,linked_by,updated\nh,primary,linked,x,y,z,t\ngone,primary,linked,x,y,z,t\n' > "$M/fake-ledger.csv"
+PYTHONPATH="$PW/fakeosx" python3 "$PP" snapshot "$M/fake-ledger.csv" "$M/fake-snap.json" > "$WORK/last.out" 2>&1; rc=$?
+check "snapshot leaves Hidden items out" '[[ $rc -eq 0 ]] && ! grep -q "\"uuid\": \"h\"" "$M/fake-snap.json" && grep -q "\"uuid\": \"a\"" "$M/fake-snap.json"'
+check "a hidden ledger item is never counted as deleted" 'python3 -I -c "import json,sys; m=json.load(open(sys.argv[1]))[\"missing_ledger_uuids\"]; sys.exit(0 if m==[\"gone\"] else 1)" "$M/fake-snap.json"'
+
+echo "== Photos source: copy-new moves staged files, ledger update"
+S="$PW/staging"; mkdir -p "$S/2026/2026-12"
+mk "$S/2026/2026-12/N.JPG" 21; mk "$S/2026/2026-12/K.JPG" 22
+printf 'uuid,relpath,size_bytes,date,staged\nn,2026/2026-12/N.JPG,21,2026-12-01T10:00:00,t\nk,2026/2026-12/K.JPG,22,2026-12-01T10:00:00,t\n' > "$M/staged.csv"
+printf 'relpath,tier,capture_day\n2026/2026-12/N.JPG,5,2026-12-01\n2026/2026-12/K.JPG,2,2026-12-01\n' > "$M/m.csv"
+python3 -I -c '
+import csv,sys
+rows=list(csv.DictReader(open(sys.argv[1])))
+w=csv.writer(open(sys.argv[2],"w",newline=""))
+hdr=open(sys.argv[3]).readline().strip().split(",")
+w.writerow(hdr)
+for r in rows: w.writerow([r.get(h, "") for h in hdr])' "$M/m.csv" "$M/m-full.csv" "$MC" 2>/dev/null || cp "$M/m.csv" "$M/m-full.csv"
+python3 -I "$ROOT/scripts/lib/match.py" copy "$M/m-full.csv" "$S" "$L" "$M/07-run.csv" 5 0 move > "$WORK/last.out" 2>&1; rc=$?
+check "move mode puts the staged file in the library and leaves no copy" '[[ $rc -eq 0 && -f "$L/2026/2026-12/2026-12-01/N.JPG" && ! -e "$S/2026/2026-12/N.JPG" ]]'
+python3 -I "$PP" ledger-update "$M/ledger.csv" "$M/staged.csv" "$M/07-run.csv" "$M/m-full.csv" "$S" "$PW/skipped" > "$WORK/last.out" 2>&1; rc=$?
+check "ledger-update records the copied file" '[[ $rc -eq 0 && "$(st n N.JPG)" == copied ]]'
+check "a staged file already in a catalogue is parked, not deleted" '[[ -f "$PW/skipped/2026/2026-12/K.JPG" && "$(st k K.JPG)" == in_catalogue ]]'
+check "nothing is left staged" '[[ $(wc -l < "$M/staged.csv") -eq 1 ]]'
+
+new_target ph 'LUMEN_SOURCE=photos' "$(printf 'PHOTOS_ROOT=%q' "$WORK/ph/lumen")" "$(printf 'DEST_LIBRARY=%q' "$L")"
+mkdir -p "$WORK/ph/lumen/manifests" "$WORK/ph/lumen/logs"
+echo "relpath,tier" > "$WORK/ph/lumen/manifests/06-match.csv"; echo "x,5" >> "$WORK/ph/lumen/manifests/06-match.csv"
+phase 07-copy-new.sh; rc=$?
+check "copy-new in Photos mode refuses without a finished pull" '[[ $rc -ne 0 ]] && grep -q "Photos pull did not finish" "$WORK/last.out"'
+phase 02-organise.sh; rc=$?
+check "icloudpd-only phases still use the mirror in Photos mode" '[[ $rc -eq 0 && -s "$T/manifests/02-organise.csv" && ! -e "$WORK/ph/lumen/manifests/02-organise.csv" ]]'
+
+# ---------------------------------------------------------------------------
 echo "== CLI"
 out="$("$SH" "$ROOT/bin/lumen-sync" help)"
 check "lumen-sync help names the product" 'grep -q "Asterward Lumen Sync" <<<"$out"'
 out="$("$SH" "$ROOT/bin/lumen-sync" version)"
 check "lumen-sync version" 'grep -qE "Asterward Lumen Sync [0-9]+\.[0-9]+\.[0-9]+" <<<"$out"'
+check "help lists the Photos commands" '"$SH" "$ROOT/bin/lumen-sync" help | grep -q "photos-pull"'
 check "unknown command exits 2" '"$SH" "$ROOT/bin/lumen-sync" nonsense >/dev/null 2>&1; [[ $? -eq 2 ]]'
 new_target cli
 out="$(CONFIG_FILE="$CFG" "$SH" "$ROOT/bin/lumen-sync" status)"; rc=$?

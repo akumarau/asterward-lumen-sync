@@ -14,6 +14,8 @@
   macOS privacy: the first run writes to an external volume, so macOS may ask
   to allow /bin/bash access to Removable Volumes. launchd cannot answer that
   prompt. Run `bin/lumen-sync delta` once from Terminal to grant it.
+  With LUMEN_SOURCE=photos the job also reads the Photos library, which needs
+  Full Disk Access for the process launchd starts.
 -->
 <plist version="1.0">
 <dict>
@@ -35,15 +37,15 @@
         <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     </dict>
 
-    <!-- Run monthly at 02:00 local time on the 1st -->
+    <!-- Run monthly at 19:15 local time on the 1st -->
     <key>StartCalendarInterval</key>
     <dict>
         <key>Day</key>
         <integer>1</integer>
         <key>Hour</key>
-        <integer>2</integer>
+        <integer>19</integer>
         <key>Minute</key>
-        <integer>0</integer>
+        <integer>15</integer>
     </dict>
 
     <key>StandardOutPath</key>

@@ -396,7 +396,11 @@ def free_gb(path):
     return st.f_bavail * st.f_frsize / 1024 ** 3
 
 
-def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb):
+def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb, mode="copy"):
+    """mode=move is for the Photos staging folder: a staged file is renamed into
+    the library when both sit on the same volume, so no second copy is left.
+    originals/ (the icloudpd mirror) is always copied, never moved."""
+    move = mode == "move"
     tiers = {int(t) for t in tiers.split(",") if t.strip()}
     with open(match_csv, encoding="utf-8") as fh:
         rows = [r for r in csv.DictReader(fh) if int(r["tier"]) in tiers]
@@ -441,7 +445,17 @@ def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb):
             stem, ext = os.path.splitext(os.path.join(folder, os.path.basename(rel)))
             target = "%s__icloud%d%s" % (stem, n, ext)
             n += 1
-        if status == "copied":
+        if status == "copied" and move and os.stat(src).st_dev == os.stat(folder).st_dev:
+            os.rename(src, target)
+            if sha256(target) != digest:
+                w.writerow([rel, target, "hash_mismatch", digest, os.path.getsize(target), datetime.now().isoformat()])
+                failed += 1
+                continue
+            side = os.path.splitext(src)[0] + ".xmp"
+            if os.path.isfile(side):
+                os.rename(side, os.path.splitext(target)[0] + ".xmp")
+            copied += 1
+        elif status == "copied":
             tmp = target + ".lumen-tmp"
             copy_file(src, tmp)
             if sha256(tmp) != digest:
@@ -457,7 +471,7 @@ def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb):
             copied += 1
         else:
             present += 1
-        w.writerow([rel, target, status, digest, os.path.getsize(src), datetime.now().isoformat()])
+        w.writerow([rel, target, status, digest, os.path.getsize(target), datetime.now().isoformat()])
         fh.flush()
     fh.close()
     print("Copied: %d, already present: %d, done earlier: %d, failed: %d" % (copied, present, skipped, failed))
@@ -518,6 +532,7 @@ if __name__ == "__main__":
     elif cmd == "report":
         cmd_report(*args)
     elif cmd == "copy":
-        sys.exit(cmd_copy(args[0], args[1], args[2], args[3], args[4], float(args[5])))
+        sys.exit(cmd_copy(args[0], args[1], args[2], args[3], args[4], float(args[5]),
+                         args[6] if len(args) > 6 else "copy"))
     else:
         sys.exit(__doc__)

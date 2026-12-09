@@ -5,6 +5,8 @@
 # Random 1% sample gets exiftool verification. Full corpus gets file-count and zero-byte checks.
 
 set -euo pipefail
+# icloudpd-only phase: always works on the icloudpd mirror, whatever LUMEN_SOURCE says.
+LUMEN_SOURCE_OVERRIDE=icloudpd
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_mount
