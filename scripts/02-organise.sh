@@ -5,6 +5,8 @@
 # Set KEEP_LIVE_PHOTO_MOVS=0 to move MOVs into a separate live_photos/ tree.
 
 set -euo pipefail
+# icloudpd-only phase: always works on the icloudpd mirror, whatever LUMEN_SOURCE says.
+LUMEN_SOURCE_OVERRIDE=icloudpd
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
 require_mount

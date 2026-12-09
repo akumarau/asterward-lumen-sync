@@ -6,8 +6,11 @@ data that exiftool wrote as JSON. Never writes to the catalogue and never
 touches files under originals/.
 
 Subcommands
-  match   ORIGINALS LRCAT EXIF_JSON OUT_CSV
-          Tier every iCloud file against the catalogue.
+  match   ORIGINALS LRCAT EXIF_JSON OUT_CSV [LABEL=EXTRA_LRCAT ...]
+          Tier every iCloud file against the catalogue. Extra catalogues
+          count as already holding a photo, except that an edited export of
+          one of their photos goes to tier 4 so the edit still reaches the
+          master.
   report  MATCH_CSV OUT_DIR
           Write a local HTML page summarising the tiers (thumbnails are added
           by the shell wrapper, which owns exiftool).
@@ -94,7 +97,7 @@ def ext_of(name):
 # ---------------------------------------------------------------------------
 # Catalogue index
 # ---------------------------------------------------------------------------
-def load_catalogue(lrcat):
+def load_catalogue(lrcat, source=""):
     db = sqlite3.connect("file:%s?mode=ro" % lrcat, uri=True)
     rows = db.execute(
         """
@@ -123,6 +126,7 @@ def load_catalogue(lrcat):
             "ms": ms,
             "model": norm_model(model),
             "format": fmt,
+            "source": source,
         }
         if sec and rec["model"]:
             by_shot[(rec["model"], sec)].append(rec)
@@ -134,6 +138,37 @@ def load_catalogue(lrcat):
         if fmt == "VIDEO" or rec["ext"] in VIDEO_EXT:
             videos_by_stem[rec["stem"]].append(rec)
     return {"by_shot": by_shot, "by_name": by_name, "videos": videos_by_stem, "count": len(rows)}
+
+
+def load_catalogues(master, extras):
+    """Master first, so its records win when a frame is in more than one.
+    extras is a list of (label, path). Returns the merged index and a map
+    from each extra record's path to its label."""
+    cat = load_catalogue(master)
+    cat["extra_count"] = {}
+    source_of = {}
+    in_master = {r["path"] for recs in cat["by_name"].values() for r in recs}
+    for label, path in extras:
+        more = load_catalogue(path, label)
+        for key in ("by_shot", "by_name", "videos"):
+            for k, recs in more[key].items():
+                cat[key][k].extend(recs)
+                for rec in recs:
+                    if rec["path"] not in in_master:
+                        source_of[rec["path"]] = label
+        cat["extra_count"][label] = more["count"]
+    return cat, source_of
+
+
+def from_extra(tier, reason, hit, source_of):
+    """Adjust a tier when the match came from an extra catalogue. Plain copies
+    stay skipped. An edited export goes to review so the edit is still copied."""
+    label = source_of.get(hit)
+    if not label:
+        return tier, reason
+    if tier == 3:
+        return 4, "edited export of a photo in %s, copied so the edit reaches the master" % label
+    return tier, "%s (in %s)" % (reason, label)
 
 
 # ---------------------------------------------------------------------------
@@ -215,8 +250,9 @@ def tier_video(entry, cat, mtime_day):
     return 4, "catalogue video with the same name, different date", candidates[0]["path"]
 
 
-def cmd_match(originals, lrcat, exif_json, out_csv):
-    cat = load_catalogue(lrcat)
+def cmd_match(originals, lrcat, exif_json, out_csv, *extra_args):
+    extras = [tuple(a.split("=", 1)) for a in extra_args]
+    cat, source_of = load_catalogues(lrcat, extras)
     with open(exif_json, encoding="utf-8") as fh:
         entries = json.load(fh)
     rows = []
@@ -239,6 +275,7 @@ def cmd_match(originals, lrcat, exif_json, out_csv):
             tier, reason, hit = tier_video(e, cat, mtime_day)
         else:
             tier, reason, hit = tier_photo(e, cat)
+        tier, reason = from_extra(tier, reason, hit, source_of)
         sec, _ = exif_capture(e)
         capture_day = (sec or "")[:10] or mtime_day
         rows.append([rel, tier, TIER_NAMES[tier], reason, hit, capture_day, size,
@@ -272,6 +309,8 @@ def cmd_match(originals, lrcat, exif_json, out_csv):
     for r in rows:
         counts[r[1]] += 1
     print("Catalogue images indexed: %d" % cat["count"])
+    for label, n in cat["extra_count"].items():
+        print("Extra catalogue %s: %d" % (label, n))
     for t in sorted(TIER_NAMES):
         print("Tier %d %-14s %d" % (t, TIER_NAMES[t], counts[t]))
     print("Total iCloud files: %d" % len(rows))
@@ -357,7 +396,11 @@ def free_gb(path):
     return st.f_bavail * st.f_frsize / 1024 ** 3
 
 
-def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb):
+def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb, mode="copy"):
+    """mode=move is for the Photos staging folder: a staged file is renamed into
+    the library when both sit on the same volume, so no second copy is left.
+    originals/ (the icloudpd mirror) is always copied, never moved."""
+    move = mode == "move"
     tiers = {int(t) for t in tiers.split(",") if t.strip()}
     with open(match_csv, encoding="utf-8") as fh:
         rows = [r for r in csv.DictReader(fh) if int(r["tier"]) in tiers]
@@ -402,7 +445,17 @@ def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb):
             stem, ext = os.path.splitext(os.path.join(folder, os.path.basename(rel)))
             target = "%s__icloud%d%s" % (stem, n, ext)
             n += 1
-        if status == "copied":
+        if status == "copied" and move and os.stat(src).st_dev == os.stat(folder).st_dev:
+            os.rename(src, target)
+            if sha256(target) != digest:
+                w.writerow([rel, target, "hash_mismatch", digest, os.path.getsize(target), datetime.now().isoformat()])
+                failed += 1
+                continue
+            side = os.path.splitext(src)[0] + ".xmp"
+            if os.path.isfile(side):
+                os.rename(side, os.path.splitext(target)[0] + ".xmp")
+            copied += 1
+        elif status == "copied":
             tmp = target + ".lumen-tmp"
             copy_file(src, tmp)
             if sha256(tmp) != digest:
@@ -418,7 +471,7 @@ def cmd_copy(match_csv, originals, dest, manifest, tiers, min_free_gb):
             copied += 1
         else:
             present += 1
-        w.writerow([rel, target, status, digest, os.path.getsize(src), datetime.now().isoformat()])
+        w.writerow([rel, target, status, digest, os.path.getsize(target), datetime.now().isoformat()])
         fh.flush()
     fh.close()
     print("Copied: %d, already present: %d, done earlier: %d, failed: %d" % (copied, present, skipped, failed))
@@ -479,6 +532,7 @@ if __name__ == "__main__":
     elif cmd == "report":
         cmd_report(*args)
     elif cmd == "copy":
-        sys.exit(cmd_copy(args[0], args[1], args[2], args[3], args[4], float(args[5])))
+        sys.exit(cmd_copy(args[0], args[1], args[2], args[3], args[4], float(args[5]),
+                         args[6] if len(args) > 6 else "copy"))
     else:
         sys.exit(__doc__)

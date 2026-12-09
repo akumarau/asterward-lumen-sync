@@ -38,6 +38,33 @@ EMBED_METADATA="${EMBED_METADATA:-0}"
 # Advanced Data Protection off. Untested against a live ADP account.
 ADP_WEB_ACCESS="${ADP_WEB_ACCESS:-0}"
 
+# Where new items come from.
+#   photos    the Photos app on this Mac, read with osxphotos (default since Dec 2026)
+#   icloudpd  the iCloud web service mirror in TARGET_ROOT/originals
+# LUMEN_SOURCE_OVERRIDE (set by `lumen-sync delta-icloudpd`) beats the config.
+LUMEN_SOURCE="${LUMEN_SOURCE_OVERRIDE:-${LUMEN_SOURCE:-icloudpd}}"
+# Photos mode keeps its own working area, separate from the icloudpd mirror,
+# so the mirror can be retired without losing the ledger or manifests.
+PHOTOS_ROOT="${PHOTOS_ROOT:-/Volumes/TOSHIBA_AK/LumenSync}"
+OSXPHOTOS_VERSION="${OSXPHOTOS_VERSION:-0.78.2}"
+if [[ "$LUMEN_SOURCE" == "photos" ]]; then
+    ICLOUDPD_ROOT="$TARGET_ROOT"
+    TARGET_ROOT="$PHOTOS_ROOT"
+    SOURCE_DIR="$TARGET_ROOT/staging"
+else
+    ICLOUDPD_ROOT="$TARGET_ROOT"
+    SOURCE_DIR="$TARGET_ROOT/originals"
+fi
+
+# Runs a Python file with osxphotos available. uv caches the package, so after
+# the first run this starts in about a second.
+osxphotos_py() {
+    local uv
+    uv="$(command -v uv || echo "$HOME/.local/bin/uv")"
+    [[ -x "$uv" ]] || die "uv not found. Install it (brew install uv) to read the Photos app."
+    "$uv" run -q --no-project --with "osxphotos==$OSXPHOTOS_VERSION" python -I "$@"
+}
+
 ts() { date -u +%FT%TZ; }
 
 log() {

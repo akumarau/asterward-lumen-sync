@@ -11,6 +11,25 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
+# Photos app source: pull new items, handle deletions, then tier them. Stops
+# before copy-new, which needs the owner's yes each month.
+if [[ "$LUMEN_SOURCE" == "photos" ]]; then
+    D="$(dirname "${BASH_SOURCE[0]}")"
+    require_mount
+    LOG_FILE="$TARGET_ROOT/logs/delta-$(date -u +%Y%m%dT%H%M%SZ).log"
+    log "Delta sync started from the Photos app"
+    set +e
+    bash "$D/10-photos-pull.sh"; PULL=$?
+    bash "$D/11-photos-deletions.sh"; DEL=$?
+    MATCH_RC=0
+    if (( PULL == 0 )); then bash "$D/06-match.sh"; MATCH_RC=$?; fi
+    set -e
+    log "Delta sync exit: pull $PULL, deletions $DEL, match $MATCH_RC. Next, with the owner's yes: lumen-sync copy-new"
+    touch "$TARGET_ROOT/.last-delta"
+    (( PULL == 0 && DEL == 0 && MATCH_RC == 0 ))
+    exit $?
+fi
+
 : "${APPLE_ID:?ERROR: run 00-prereqs.sh first to create config/migration.env}"
 # Append, never prepend. launchd already supplies these via the plist PATH.
 export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
